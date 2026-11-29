@@ -1191,7 +1191,7 @@ function renderSkillList(listId, skills, emptyText) {
       : '';
     const toggle = s.pluginKey
       ? '<button class="plugin-toggle" data-plugin-key="' + escAttr(s.pluginKey) + '" data-enabled="' + (s.enabled ? 'true' : 'false') + '"'
-        + ' title="' + escAttr(s.pluginKey) + ' - ' + (s.enabled ? 'on' : 'off') + ' in this workspace (.claude/settings.local.json)">'
+        + ' title="' + escAttr(s.pluginKey) + ' - ' + (s.enabled ? 'on' : 'off') + ' (user settings, ~/.claude/settings.json)">'
         + (s.enabled ? 'ON' : 'OFF') + '</button>'
       : '';
     return '<div class="skill-item" data-source="' + s.source + '" data-name="' + escAttr(s.name) + '" data-path="' + escAttr(s.path || '') + '" data-desc="' + escAttr(s.description || '') + '"><div class="skill-head"><span class="skill-name">/' + s.name + '</span>' + toggle + '</div>' + desc + '</div>';

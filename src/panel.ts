@@ -9,7 +9,7 @@ import { TokenEvent } from './session/tokenActivity';
 import { matchSessionByTabLabel } from './session/tabMatch';
 import { Dismissed, visibleSessions, dismiss, forgetStale } from './session/dismissed';
 import { GitActivity, parseReflog, mergeActivity } from './session/gitActivity';
-import { isValidPluginKey, writeEnabledPlugin } from './session/claudeEnvironment';
+import { CLAUDE_SETTINGS_PATH, isValidPluginKey, mergeEnabledPlugins, pluginSettingsFiles, writeEnabledPlugin } from './session/claudeEnvironment';
 
 export class Panel implements vscode.WebviewViewProvider {
   private static instance: Panel | undefined;
@@ -427,13 +427,8 @@ export class Panel implements vscode.WebviewViewProvider {
   }
 
   private togglePlugin(pluginKey: string, enabled: boolean): void {
-    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    if (!root) {
-      vscode.window.showWarningMessage('Open a folder to toggle a plugin for this workspace.');
-      return;
-    }
     if (!isValidPluginKey(pluginKey)) { return; }
-    const file = path.join(root, '.claude', 'settings.local.json');
+    const file = CLAUDE_SETTINGS_PATH;
     try {
       writeEnabledPlugin(file, pluginKey, enabled);
     } catch (err) {
@@ -446,8 +441,19 @@ export class Panel implements vscode.WebviewViewProvider {
       );
       this.sendEnvData({ ...this.lastEnvData, skills });
     }
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const overrides = pluginSettingsFiles(root).slice(1).filter(f => {
+      const value = mergeEnabledPlugins([f])[pluginKey];
+      return value !== undefined && value !== enabled;
+    });
+    if (overrides.length) {
+      vscode.window.showWarningMessage(
+        `${pluginKey} ${enabled ? 'enabled' : 'disabled'} in user settings, but ${overrides.join(', ')} overrides it for this workspace.`
+      );
+      return;
+    }
     vscode.window.showInformationMessage(
-      `${pluginKey} ${enabled ? 'enabled' : 'disabled'} for this workspace. Takes effect in the next Claude Code session.`
+      `${pluginKey} ${enabled ? 'enabled' : 'disabled'} in user settings. Takes effect in the next Claude Code session.`
     );
   }
 
