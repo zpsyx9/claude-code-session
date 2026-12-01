@@ -17,13 +17,22 @@ export function encodeProjectPath(p: string): string {
   return p.replace(/[^a-zA-Z0-9]/g, '-');
 }
 
+export type InstallScope = 'user' | 'repo';
+
+/** `synced` = Anthropic skills the Claude app syncs into ~/.claude/skills/synced/<bucket>/. */
+export type SkillScope = InstallScope | 'synced';
+
 export interface SkillInfo {
   name:        string;
-  source:      string;
+  source:      'user' | 'project' | 'plugin' | 'synced';
+  scope:       SkillScope;
+  kind:        'skill' | 'command';
   description: string;
   category:    SkillCategory;
   pluginKey?:  string;
   enabled?:    boolean;
+  /** `skillOverrides[name]` is "off" in the merged settings. */
+  overrideOff: boolean;
   path:        string;
   sourceUrl?:  string;
 }
@@ -61,6 +70,22 @@ export function mergeEnabledPlugins(files: string[]): Record<string, boolean> {
   return merged;
 }
 
+/** `skillOverrides` (skill name -> "off" | other) merged the same way as enabledPlugins. */
+export function mergeSkillOverrides(files: string[]): Record<string, string> {
+  const merged: Record<string, string> = {};
+  for (const file of files) {
+    const overrides = readJson(file)?.skillOverrides;
+    if (!overrides || typeof overrides !== 'object') { continue; }
+    for (const [key, value] of Object.entries(overrides)) {
+      if (typeof value === 'string') { merged[key] = value; }
+    }
+  }
+  return merged;
+}
+
+/** Claude Code names synced skills `anthropic-skills:<name>`. */
+export const SYNCED_SKILL_PREFIX = 'anthropic-skills:';
+
 /**
  * Sets enabledPlugins[key] in one settings file, keeping every other key.
  * Throws rather than overwriting a file that does not parse.
@@ -81,6 +106,30 @@ export function writeEnabledPlugin(file: string, key: string, enabled: boolean):
     : {};
   plugins[key] = enabled;
   data.enabledPlugins = plugins;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf-8');
+}
+
+/**
+ * Sets skillOverrides[name] = "off" in one settings file, or removes the key to turn the
+ * skill back on. Keeps every other key. Throws rather than overwriting a file that does not parse.
+ */
+export function writeSkillOverride(file: string, name: string, enabled: boolean): void {
+  if (!name) { throw new Error('Empty skill name'); }
+  let data: Record<string, unknown> = {};
+  if (fs.existsSync(file)) {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`${file} is not a JSON object`);
+    }
+    data = parsed;
+  }
+  const current = data.skillOverrides;
+  const overrides = current && typeof current === 'object' && !Array.isArray(current)
+    ? { ...(current as Record<string, unknown>) }
+    : {};
+  if (enabled) { delete overrides[name]; } else { overrides[name] = 'off'; }
+  if (Object.keys(overrides).length) { data.skillOverrides = overrides; } else { delete data.skillOverrides; }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf-8');
 }
@@ -180,6 +229,99 @@ function sourceUrlFor(file: string, origins: Map<string, PluginOrigin>): string 
   return undefined;
 }
 
+export interface PluginInfo {
+  key:         string;
+  name:        string;
+  scope:       InstallScope;
+  marketplace: string;
+  version:     string;
+  description: string;
+  enabled:     boolean;
+  skills:      string[];
+  commands:    number;
+  agents:      number;
+  hooks:       boolean;
+  mcpServers:  string[];
+  readmePath?: string;
+}
+
+function listDir(dir: string): string[] {
+  try { return fs.readdirSync(dir); } catch { return []; }
+}
+
+function countMarkdown(dir: string): number {
+  return listDir(dir).filter(f => f.toLowerCase().endsWith('.md')).length;
+}
+
+/** `.mcp.json` comes in two shapes: `{ mcpServers: {...} }` and a bare name -> config map. */
+function mcpServerNames(installPath: string, manifest: any): string[] {
+  const names = new Set<string>();
+  const add = (obj: any) => {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) { return; }
+    const servers = obj.mcpServers && typeof obj.mcpServers === 'object' ? obj.mcpServers : obj;
+    for (const name of Object.keys(servers)) { names.add(name); }
+  };
+  add(readJson(path.join(installPath, '.mcp.json')));
+  if (manifest?.mcpServers && typeof manifest.mcpServers === 'object') { add({ mcpServers: manifest.mcpServers }); }
+  return Array.from(names);
+}
+
+interface ActiveInstall { key: string; installPath: string; version: string; scope: InstallScope }
+
+/**
+ * The install of each plugin that applies to this workspace. A `project` or `local`
+ * install applies only in its own `projectPath`, and wins over a `user` install there.
+ */
+export function activePluginInstalls(pluginsDir: string, workspaceRoot?: string): ActiveInstall[] {
+  const installed = readJson(path.join(pluginsDir, 'installed_plugins.json'))?.plugins ?? {};
+  const root = workspaceRoot ? normPath(workspaceRoot) : undefined;
+  const result: ActiveInstall[] = [];
+  for (const [key, entries] of Object.entries<any>(installed)) {
+    if (!isValidPluginKey(key)) { continue; }
+    const list = (Array.isArray(entries) ? entries : []).filter((e: any) => e?.installPath);
+    const repo = list.filter((e: any) => e.scope !== 'user' && e.projectPath && root && normPath(e.projectPath) === root);
+    const user = list.filter((e: any) => (e.scope ?? 'user') === 'user');
+    const entry = repo[repo.length - 1] ?? user[user.length - 1];
+    if (!entry) { continue; }
+    result.push({ key, installPath: entry.installPath, version: String(entry.version ?? ''), scope: repo.length ? 'repo' : 'user' });
+  }
+  return result;
+}
+
+/** One entry per installed plugin, including plugins that ship no skills (MCP-only, hooks-only). */
+export function getPlugins(workspaceRoot?: string, pluginsDir = path.join(CLAUDE_DIR, 'plugins'), settingsFiles = pluginSettingsFiles(workspaceRoot)): PluginInfo[] {
+  const enabledPlugins = mergeEnabledPlugins(settingsFiles);
+  const marketplaces = readJson(path.join(pluginsDir, 'known_marketplaces.json')) ?? {};
+  const plugins: PluginInfo[] = [];
+
+  for (const { key, installPath, version, scope } of activePluginInstalls(pluginsDir, workspaceRoot)) {
+    const [name, marketplace] = key.split('@');
+    const manifest = readJson(path.join(installPath, '.claude-plugin', 'plugin.json'));
+    const mkt = marketplaces[marketplace];
+    const mktEntry = mkt?.installLocation
+      ? (readJson(path.join(mkt.installLocation, '.claude-plugin', 'marketplace.json'))?.plugins ?? []).find((p: any) => p?.name === name)
+      : undefined;
+    const skillsDir = path.join(installPath, 'skills');
+    const readme = path.join(installPath, 'README.md');
+    plugins.push({
+      key,
+      name,
+      scope,
+      marketplace,
+      version:     version || String(manifest?.version ?? ''),
+      description: String(manifest?.description ?? mktEntry?.description ?? ''),
+      enabled:     enabledPlugins[key] === true,
+      skills:      listDir(skillsDir).filter(s => fs.existsSync(path.join(skillsDir, s, 'SKILL.md'))),
+      commands:    countMarkdown(path.join(installPath, 'commands')),
+      agents:      countMarkdown(path.join(installPath, 'agents')),
+      hooks:       fs.existsSync(path.join(installPath, 'hooks', 'hooks.json')) || !!manifest?.hooks,
+      mcpServers:  mcpServerNames(installPath, manifest),
+      readmePath:  fs.existsSync(readme) ? readme : undefined,
+    });
+  }
+  return plugins.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function getMcpServers(): string[] {
   const servers = new Set<string>();
   // Legacy location (~/.claude/mcp.json) and the current one (~/.claude.json).
@@ -195,63 +337,70 @@ export function getMcpServers(): string[] {
   return Array.from(servers);
 }
 
-export function getSkills(workspaceRoot?: string): SkillInfo[] {
-  const skills: SkillInfo[] = [];
-  const seen = new Set<string>();
-  const enabledPlugins = mergeEnabledPlugins(pluginSettingsFiles(workspaceRoot));
+type SkillBase = Pick<SkillInfo, 'source' | 'scope'> & Partial<Pick<SkillInfo, 'pluginKey' | 'enabled'>>;
+
+/** `<dir>/skills/<name>/SKILL.md` and `<dir>/commands/<name>.md`, named with `prefix` (`plugin:` for plugins). */
+function collectSkills(dir: string, prefix: string, base: SkillBase, origins: Map<string, PluginOrigin>): SkillInfo[] {
+  const out: SkillInfo[] = [];
+  const add = (name: string, kind: SkillInfo['kind'], file: string) => {
+    const description = parseSkillDescription(file);
+    const sourceUrl = base.source === 'plugin' ? sourceUrlFor(file, origins) : undefined;
+    out.push({ ...base, name: prefix + name, kind, overrideOff: false, description, category: categorizeSkill(name, description), path: file, sourceUrl });
+  };
+  const skillsDir = path.join(dir, 'skills');
+  for (const name of listDir(skillsDir)) {
+    const file = path.join(skillsDir, name, 'SKILL.md');
+    if (fs.existsSync(file)) { add(name, 'skill', file); }
+  }
+  const commandsDir = path.join(dir, 'commands');
+  for (const entry of listDir(commandsDir)) {
+    const file = path.join(commandsDir, entry);
+    if (!entry.toLowerCase().endsWith('.md')) { continue; }
+    try { if (!fs.statSync(file).isFile()) { continue; } } catch { continue; }
+    add(entry.slice(0, -3), 'command', file);
+  }
+  return out;
+}
+
+/**
+ * Every skill and command Claude Code loads here: user (~/.claude), repo (<root>/.claude),
+ * and each active plugin's (named `plugin:name`, as Claude Code invokes them).
+ */
+export function getSkills(workspaceRoot?: string, claudeDir = CLAUDE_DIR, settingsFiles = pluginSettingsFiles(workspaceRoot)): SkillInfo[] {
+  const enabledPlugins = mergeEnabledPlugins(settingsFiles);
+  const overrides = mergeSkillOverrides(settingsFiles);
   const origins = loadPluginOrigins();
+  const skills: SkillInfo[] = [];
 
-  try {
-    const userSkillsDir = path.join(CLAUDE_DIR, 'skills');
-    if (fs.existsSync(userSkillsDir)) {
-      for (const name of fs.readdirSync(userSkillsDir)) {
-        const skillFile = path.join(userSkillsDir, name, 'SKILL.md');
-        if (fs.existsSync(skillFile) && !seen.has(name)) {
-          seen.add(name);
-          const description = parseSkillDescription(skillFile);
-          skills.push({ name, source: 'user', description, category: categorizeSkill(name, description), path: skillFile });
-        }
-      }
+  skills.push(...collectSkills(claudeDir, '', { source: 'user', scope: 'user' }, origins));
+  const syncedDir = path.join(claudeDir, 'skills', 'synced');
+  for (const bucket of listDir(syncedDir)) {
+    const bucketDir = path.join(syncedDir, bucket);
+    try { if (!fs.statSync(bucketDir).isDirectory()) { continue; } } catch { continue; }
+    for (const name of listDir(bucketDir)) {
+      const file = path.join(bucketDir, name, 'SKILL.md');
+      if (!fs.existsSync(file)) { continue; }
+      const description = parseSkillDescription(file);
+      skills.push({
+        name: SYNCED_SKILL_PREFIX + name, source: 'synced', scope: 'synced', kind: 'skill', overrideOff: false,
+        description, category: categorizeSkill(name, description), path: file,
+      });
     }
-  } catch { /* ignore */ }
+  }
+  if (workspaceRoot && normPath(path.join(workspaceRoot, '.claude')) !== normPath(claudeDir)) {
+    skills.push(...collectSkills(path.join(workspaceRoot, '.claude'), '', { source: 'project', scope: 'repo' }, origins));
+  }
+  for (const p of activePluginInstalls(path.join(claudeDir, 'plugins'), workspaceRoot)) {
+    const name = p.key.split('@')[0];
+    skills.push(...collectSkills(p.installPath, name + ':', {
+      source: 'plugin', scope: p.scope, pluginKey: p.key, enabled: enabledPlugins[p.key] === true,
+    }, origins));
+  }
 
-  try {
-    const cacheDir = path.join(CLAUDE_DIR, 'plugins', 'cache');
-    if (fs.existsSync(cacheDir)) {
-      for (const vendor of fs.readdirSync(cacheDir)) {
-        const vendorDir = path.join(cacheDir, vendor);
-        try {
-          if (!fs.statSync(vendorDir).isDirectory()) { continue; }
-          for (const plugin of fs.readdirSync(vendorDir)) {
-            const pluginDir = path.join(vendorDir, plugin);
-            try {
-              if (!fs.statSync(pluginDir).isDirectory()) { continue; }
-              const key = `${plugin}@${vendor}`;
-              const pluginKey = isValidPluginKey(key) ? key : undefined;
-              const enabled = pluginKey ? enabledPlugins[pluginKey] === true : undefined;
-              const candidates = [path.join(pluginDir, 'skills')];
-              for (const version of fs.readdirSync(pluginDir)) {
-                candidates.push(path.join(pluginDir, version, 'skills'));
-              }
-              for (const skillsDir of candidates) {
-                try {
-                  if (!fs.existsSync(skillsDir) || !fs.statSync(skillsDir).isDirectory()) { continue; }
-                  for (const name of fs.readdirSync(skillsDir)) {
-                    const sf = path.join(skillsDir, name, 'SKILL.md');
-                    if (!seen.has(name) && fs.existsSync(sf)) {
-                      seen.add(name);
-                      const description = parseSkillDescription(sf);
-                      skills.push({ name, source: 'plugin', description, category: categorizeSkill(name, description), pluginKey, enabled, path: sf, sourceUrl: sourceUrlFor(sf, origins) });
-                    }
-                  }
-                } catch { /* ignore */ }
-              }
-            } catch { /* ignore */ }
-          }
-        } catch { /* ignore */ }
-      }
-    }
-  } catch { /* ignore */ }
-
+  for (const s of skills) {
+    s.overrideOff = overrides[s.name] === 'off';
+    if (s.overrideOff) { s.enabled = false; }
+    else if (s.source !== 'plugin') { s.enabled = true; }
+  }
   return skills.sort((a, b) => a.name.localeCompare(b.name));
 }

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { mergeEnabledPlugins, writeEnabledPlugin, isValidPluginKey } from '../src/session/claudeEnvironment';
+import { mergeEnabledPlugins, mergeSkillOverrides, writeEnabledPlugin, writeSkillOverride, isValidPluginKey } from '../src/session/claudeEnvironment';
 
 const KEY = 'frontend-design@claude-plugins-official';
 let dir: string;
@@ -55,5 +55,22 @@ describe('writeEnabledPlugin', () => {
   it('rejects keys with unexpected characters', () => {
     expect(isValidPluginKey('x"@y')).toBe(false);
     expect(() => writeEnabledPlugin(path.join(dir, 'l.json'), '__proto__', true)).toThrow();
+  });
+});
+
+describe('writeSkillOverride', () => {
+  it('sets "off", then removes the key and the empty object to turn it back on', () => {
+    const file = write('settings.json', { model: 'opus', skillOverrides: { other: 'off' } });
+    writeSkillOverride(file, 'anthropic-skills:pdf', false);
+    expect(mergeSkillOverrides([file])).toEqual({ other: 'off', 'anthropic-skills:pdf': 'off' });
+    writeSkillOverride(file, 'anthropic-skills:pdf', true);
+    writeSkillOverride(file, 'other', true);
+    expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ model: 'opus' });
+  });
+
+  it('refuses to overwrite an unparseable file', () => {
+    const file = write('settings.json', '{ broken');
+    expect(() => writeSkillOverride(file, 'x', false)).toThrow();
+    expect(fs.readFileSync(file, 'utf-8')).toBe('{ broken');
   });
 });

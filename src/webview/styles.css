@@ -863,7 +863,7 @@ body::before {
   border: 1px solid var(--vscode-editorHoverWidget-border, rgba(255,255,255,0.12));
   border-radius: 3px;
   pointer-events: none;
-  white-space: normal;
+  white-space: pre-line;
   overflow-wrap: anywhere;
 }
 .skill-tooltip[hidden] { display: none; }
@@ -877,6 +877,9 @@ body::before {
 }
 .skill-badge-user { background: rgba(34,211,238,0.12); color: var(--accent); }
 .skill-badge-plugin { background: rgba(255,255,255,0.06); color: var(--text-dim); }
+.skill-badge-repo { background: rgba(132,204,22,0.14); color: #84cc16; }
+.skill-badge-synced { background: rgba(168,85,247,0.14); color: #a855f7; }
+.skill-item[data-off="true"] .skill-name { color: var(--text-dim); text-decoration: line-through; }
 .skill-head { display: flex; align-items: center; }
 .plugin-toggle {
   margin-left: auto;
@@ -895,6 +898,10 @@ body::before {
 .plugin-toggle[data-enabled="true"] { background: rgba(34,211,238,0.12); color: var(--accent); border-color: transparent; }
 .plugin-toggle:hover { border-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .plugin-toggle { transition: none; } }
+.plugin-item { cursor: default; }
+.plugin-item[data-path]:not([data-path=""]) { cursor: pointer; }
+.plugin-item[data-enabled="false"] .skill-name { color: var(--text-dim); }
+.plugin-version { margin-left: 6px; font-size: var(--fs-2xs); color: var(--text-muted); font-family: var(--font-mono); }
 
 /* Pace-based bar color: solid colors with smooth transitions as user drifts from the timing line */
 #usage-today-bar, #usage-week-bar {

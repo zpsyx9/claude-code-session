@@ -57,8 +57,9 @@ Webview -> Extension (via `vscodeApi.postMessage`):
 - `{ type: 'openSession', sessionId }` - bring the session forward (see below)
 - `{ type: 'dismissSession', sessionId }` - hide it until new activity (also fired automatically when its tab closes)
 - `{ type: 'newSession' }`, `openUrl`, `openFile`, `openFolder`, `inputSkill`
-- `{ type: 'openSkillFile', path }` - opens a SKILL.md (double-click a Skills or Plugins row). Host opens only paths it sent in `envData.skills`. Downloaded plugin skills get a `Source: <url>` CodeLens on line 1 (`extension.ts`, URL from `pluginFileUrl` in `claudeEnvironment.ts`)
+- `{ type: 'openSkillFile', path }` - opens a SKILL.md (double-click a Skills row), or a plugin README.md (double-click a Plugins row). Host opens only paths it sent in `envData.skills` / `envData.plugins[].readmePath`. Downloaded plugin skills get a `Source: <url>` CodeLens on line 1 (`extension.ts`, URL from `pluginFileUrl` in `claudeEnvironment.ts`)
 - `{ type: 'togglePlugin', pluginKey, enabled }` - writes `enabledPlugins[pluginKey]` to user settings `~/.claude/settings.json`; warns if a workspace settings file overrides it (ON/OFF button on Plugins section rows)
+- `{ type: 'toggleSkill', name, enabled }` - sets `skillOverrides[name] = "off"` in `~/.claude/settings.json`, or removes the key to turn it on; host accepts only names it sent in `envData.skills`; warns if a workspace settings file overrides it (ON/OFF button on Skills section rows)
 
 ### Session focus strategy (`focusSession`)
 

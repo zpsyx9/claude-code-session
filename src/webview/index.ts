@@ -392,6 +392,7 @@ window.addEventListener('message', e => {
 
     // Skills
     _allSkills = d.skills || [];
+    _allPlugins = d.plugins || [];
     renderSkills();
 
     // CLIs
@@ -1115,8 +1116,9 @@ function updateAllAnimations(sessions) {
 }
 
 // ─── Skills & Plugins ───────────────────────────────────────────────────────
-// User skills render in the Skills section; plugin skills in the Plugins section.
+// Every skill renders in the Skills section. The Plugins section has one row per installed plugin.
 let _allSkills = [];
+let _allPlugins = [];
 
 /* Search & filter: disabled for now (re-enable together with the block in body.html).
 // Fixed display order matches SKILL_CATEGORIES in src/session/categorize.ts.
@@ -1172,8 +1174,80 @@ document.querySelectorAll('.skills-filter-btn').forEach(btn => {
 */
 
 function renderSkills() {
-  renderSkillList('skills-list', _allSkills.filter(s => s.source !== 'plugin'), 'No user skills');
-  renderSkillList('plugins-list', _allSkills.filter(s => s.source === 'plugin'), 'No plugin skills');
+  const visible = _allSkills.filter(s => !(s.source === 'plugin' && s.enabled === false && !s.overrideOff));
+  renderSkillList('skills-list', visible, 'No skills installed');
+  renderPluginList();
+}
+
+function pluginParts(p) {
+  const parts = [];
+  if (p.skills.length) parts.push(p.skills.length + (p.skills.length === 1 ? ' skill' : ' skills'));
+  if (p.commands) parts.push(p.commands + (p.commands === 1 ? ' command' : ' commands'));
+  if (p.agents) parts.push(p.agents + (p.agents === 1 ? ' agent' : ' agents'));
+  if (p.hooks) parts.push('hooks');
+  if (p.mcpServers.length) parts.push('MCP: ' + p.mcpServers.join(', '));
+  return parts.join(' - ');
+}
+
+const SCOPE_TITLES = {
+  user: 'Installed for your user (~/.claude/)',
+  repo: 'Installed in this repo (.claude/)',
+  synced: 'Synced by the Claude app (~/.claude/skills/synced/)',
+};
+
+function scopeBadge(scope) {
+  const s = SCOPE_TITLES[scope] ? scope : 'user';
+  return '<span class="skill-badge skill-badge-' + s + '" title="' + SCOPE_TITLES[s] + '">' + s + '</span>';
+}
+
+function toggleButton(key, enabled) {
+  return '<button class="plugin-toggle" data-plugin-key="' + escAttr(key) + '" data-enabled="' + (enabled ? 'true' : 'false') + '"'
+    + ' title="' + escAttr(key) + ' - ' + (enabled ? 'on' : 'off') + ' (enabledPlugins, ~/.claude/settings.json)">'
+    + (enabled ? 'ON' : 'OFF') + '</button>';
+}
+
+function skillToggleButton(name, on) {
+  return '<button class="plugin-toggle" data-skill-name="' + escAttr(name) + '" data-enabled="' + (on ? 'true' : 'false') + '"'
+    + ' title="/' + escAttr(name) + ' - ' + (on ? 'on' : 'off') + ' (skillOverrides, ~/.claude/settings.json)">'
+    + (on ? 'ON' : 'OFF') + '</button>';
+}
+
+function renderPluginList() {
+  const list = document.getElementById('plugins-list');
+  if (!list) return;
+  if (_allPlugins.length === 0) {
+    list.innerHTML = '<div class="cap-item" style="color:var(--text-muted);">No plugins installed</div>';
+    return;
+  }
+  list.innerHTML = _allPlugins.map(p => {
+    const skillNames = _allSkills.filter(s => s.source === 'plugin' && s.pluginKey === p.key).map(s => '/' + s.name).join('\n');
+    const tip = [p.description, pluginParts(p), skillNames].filter(Boolean).join('\n\n');
+    return '<div class="skill-item plugin-item" data-enabled="' + (p.enabled ? 'true' : 'false') + '" data-path="' + escAttr(p.readmePath || '') + '" data-desc="' + escAttr(tip) + '">'
+      + '<div class="skill-head"><span class="skill-name">' + esc(p.name) + '</span>'
+      + scopeBadge(p.scope)
+      + (p.version ? '<span class="plugin-version">' + esc(p.version) + '</span>' : '')
+      + toggleButton(p.key, p.enabled) + '</div>'
+      + (p.description ? '<div class="skill-desc">' + esc(p.description) + '</div>' : '')
+      + '</div>';
+  }).join('');
+  bindToggles(list);
+}
+
+function bindToggles(list) {
+  list.querySelectorAll('.plugin-toggle').forEach(btn => {
+    btn.addEventListener('click', ev => {
+      ev.stopPropagation();
+      if (btn.dataset.skillName) {
+        vscodeApi.postMessage({ type: 'toggleSkill', name: btn.dataset.skillName, enabled: btn.dataset.enabled !== 'true' });
+        return;
+      }
+      vscodeApi.postMessage({
+        type: 'togglePlugin',
+        pluginKey: btn.dataset.pluginKey,
+        enabled: btn.dataset.enabled !== 'true',
+      });
+    });
+  });
 }
 
 function renderSkillList(listId, skills, emptyText) {
@@ -1189,24 +1263,12 @@ function renderSkillList(listId, skills, emptyText) {
     const desc = s.description
       ? '<div class="skill-desc">' + esc(s.description) + '</div>'
       : '';
-    const toggle = s.pluginKey
-      ? '<button class="plugin-toggle" data-plugin-key="' + escAttr(s.pluginKey) + '" data-enabled="' + (s.enabled ? 'true' : 'false') + '"'
-        + ' title="' + escAttr(s.pluginKey) + ' - ' + (s.enabled ? 'on' : 'off') + ' (user settings, ~/.claude/settings.json)">'
-        + (s.enabled ? 'ON' : 'OFF') + '</button>'
-      : '';
-    return '<div class="skill-item" data-source="' + s.source + '" data-name="' + escAttr(s.name) + '" data-path="' + escAttr(s.path || '') + '" data-desc="' + escAttr(s.description || '') + '"><div class="skill-head"><span class="skill-name">/' + s.name + '</span>' + toggle + '</div>' + desc + '</div>';
+    const off = s.enabled === false;
+    const offWhy = s.overrideOff ? 'OFF in skillOverrides' : 'Plugin is OFF';
+    return '<div class="skill-item" data-source="' + s.source + '" data-off="' + (off ? 'true' : 'false') + '" data-name="' + escAttr(s.name) + '" data-path="' + escAttr(s.path || '') + '" data-desc="' + escAttr(s.description || '') + '"'
+      + (off ? ' title="' + offWhy + '"' : '') + '><div class="skill-head"><span class="skill-name">/' + esc(s.name) + '</span>' + scopeBadge(s.scope) + skillToggleButton(s.name, !s.overrideOff) + '</div>' + desc + '</div>';
   }).join('');
-
-  list.querySelectorAll('.plugin-toggle').forEach(btn => {
-    btn.addEventListener('click', ev => {
-      ev.stopPropagation();
-      vscodeApi.postMessage({
-        type: 'togglePlugin',
-        pluginKey: btn.dataset.pluginKey,
-        enabled: btn.dataset.enabled !== 'true',
-      });
-    });
-  });
+  bindToggles(list);
 }
 
 function escAttr(t) {
@@ -1234,7 +1296,7 @@ function hideSkillTip() {
 
   list.addEventListener('click', ev => {
     const item = ev.target.closest('.skill-item');
-    if (!item || ev.target.closest('.plugin-toggle')) return;
+    if (!item || item.classList.contains('plugin-item') || ev.target.closest('.plugin-toggle')) return;
     clearTimeout(_skillClickTimer);
     _skillClickTimer = setTimeout(() => {
       vscodeApi.postMessage({ type: 'inputSkill', name: '/' + item.dataset.name });

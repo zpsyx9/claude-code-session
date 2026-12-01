@@ -106,6 +106,7 @@ export function activate(context: vscode.ExtensionContext) {
       mcpServers:     sessionManager!.getMcpServers(),
       recentSessions: sessionManager!.getRecentSessions(),
       skills,
+      plugins:        sessionManager!.getPlugins(workspaceRoots()[0]),
       clis:           sessionManager!.getInstalledClis(),
     });
     panel!.sendProjectInfo();

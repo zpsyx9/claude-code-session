@@ -2,7 +2,7 @@
 // Keep the type strings in sync on both sides so TypeScript can narrow correctly.
 
 import type { SessionState, UsageStats } from '../session/types';
-import type { SkillCategory } from '../session/categorize';
+import type { PluginInfo, SkillInfo } from '../session/claudeEnvironment';
 import type { CliInfo } from '../session/clis';
 import type { TokenEvent } from '../session/tokenActivity';
 import type { GitActivity } from '../session/gitActivity';
@@ -29,7 +29,8 @@ export interface EnvData {
   recentFiles:    string[];
   mcpServers:     string[];
   recentSessions: { sessionId: string; title: string; lastSeen: number; activity: string }[];
-  skills:         { name: string; source: string; description: string; category: SkillCategory; pluginKey?: string; enabled?: boolean; path: string; sourceUrl?: string }[];
+  skills:         SkillInfo[];
+  plugins:        PluginInfo[];
   clis:           CliInfo[];
 }
 
@@ -62,6 +63,7 @@ export type WebviewToExtension =
   | { type: 'openFolder';  path: string }
   | { type: 'inputSkill';  name: string }
   | { type: 'togglePlugin'; pluginKey: string; enabled: boolean }
+  | { type: 'toggleSkill';  name: string; enabled: boolean }
   | { type: 'openSkillFile'; path: string }
   | { type: 'openSession'; sessionId: string }
   | { type: 'dismissSession'; sessionId: string }

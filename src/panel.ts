@@ -9,7 +9,7 @@ import { TokenEvent } from './session/tokenActivity';
 import { matchSessionByTabLabel } from './session/tabMatch';
 import { Dismissed, visibleSessions, dismiss, forgetStale } from './session/dismissed';
 import { GitActivity, parseReflog, mergeActivity } from './session/gitActivity';
-import { CLAUDE_SETTINGS_PATH, isValidPluginKey, mergeEnabledPlugins, pluginSettingsFiles, writeEnabledPlugin } from './session/claudeEnvironment';
+import { CLAUDE_SETTINGS_PATH, isValidPluginKey, mergeEnabledPlugins, mergeSkillOverrides, pluginSettingsFiles, writeEnabledPlugin, writeSkillOverride } from './session/claudeEnvironment';
 
 export class Panel implements vscode.WebviewViewProvider {
   private static instance: Panel | undefined;
@@ -236,11 +236,17 @@ export class Panel implements vscode.WebviewViewProvider {
     }
     // Only open paths the host itself reported, never an arbitrary path from the webview.
     if (msg.type === 'openSkillFile' && typeof msg.path === 'string'
-        && this.lastEnvData?.skills.some(s => s.path === msg.path)) {
+        && (this.lastEnvData?.skills.some(s => s.path === msg.path)
+          || this.lastEnvData?.plugins.some(p => p.readmePath === msg.path))) {
       vscode.window.showTextDocument(vscode.Uri.file(msg.path));
     }
     if (msg.type === 'togglePlugin' && typeof msg.pluginKey === 'string' && typeof msg.enabled === 'boolean') {
       this.togglePlugin(msg.pluginKey, msg.enabled);
+    }
+    // Only names the host itself reported.
+    if (msg.type === 'toggleSkill' && typeof msg.name === 'string' && typeof msg.enabled === 'boolean'
+        && this.lastEnvData?.skills.some(s => s.name === msg.name)) {
+      this.toggleSkill(msg.name, msg.enabled);
     }
     if (msg.type === 'dismissSession' && msg.sessionId) {
       this.dismissSession(msg.sessionId);
@@ -437,9 +443,12 @@ export class Panel implements vscode.WebviewViewProvider {
     }
     if (this.lastEnvData) {
       const skills = this.lastEnvData.skills.map(s =>
-        s.pluginKey === pluginKey ? { ...s, enabled } : s
+        s.pluginKey === pluginKey ? { ...s, enabled: enabled && !s.overrideOff } : s
       );
-      this.sendEnvData({ ...this.lastEnvData, skills });
+      const plugins = this.lastEnvData.plugins.map(p =>
+        p.key === pluginKey ? { ...p, enabled } : p
+      );
+      this.sendEnvData({ ...this.lastEnvData, skills, plugins });
     }
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const overrides = pluginSettingsFiles(root).slice(1).filter(f => {
@@ -454,6 +463,40 @@ export class Panel implements vscode.WebviewViewProvider {
     }
     vscode.window.showInformationMessage(
       `${pluginKey} ${enabled ? 'enabled' : 'disabled'} in user settings. Takes effect in the next Claude Code session.`
+    );
+  }
+
+  private toggleSkill(name: string, enabled: boolean): void {
+    const file = CLAUDE_SETTINGS_PATH;
+    try {
+      writeSkillOverride(file, name, enabled);
+    } catch (err) {
+      vscode.window.showErrorMessage(`Could not update ${file}: ${(err as Error).message}`);
+      return;
+    }
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const merged = mergeSkillOverrides(pluginSettingsFiles(root));
+    if (this.lastEnvData) {
+      const skills = this.lastEnvData.skills.map(s => {
+        if (s.name !== name) { return s; }
+        const overrideOff = merged[name] === 'off';
+        const pluginOn = s.pluginKey ? this.lastEnvData!.plugins.find(p => p.key === s.pluginKey)?.enabled === true : true;
+        return { ...s, overrideOff, enabled: !overrideOff && pluginOn };
+      });
+      this.sendEnvData({ ...this.lastEnvData, skills });
+    }
+    const overrides = pluginSettingsFiles(root).slice(1).filter(f => {
+      const value = mergeSkillOverrides([f])[name];
+      return value !== undefined && (value === 'off') === enabled;
+    });
+    if (overrides.length) {
+      vscode.window.showWarningMessage(
+        `${name} turned ${enabled ? 'on' : 'off'} in user settings, but ${overrides.join(', ')} overrides it for this workspace.`
+      );
+      return;
+    }
+    vscode.window.showInformationMessage(
+      `${name} turned ${enabled ? 'on' : 'off'} in user settings (skillOverrides). Takes effect in the next Claude Code session.`
     );
   }
 

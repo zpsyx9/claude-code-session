@@ -23,6 +23,8 @@ import {
   encodeProjectPath,
   getMcpServers as getMcpServersImpl,
   getSkills as getSkillsImpl,
+  getPlugins as getPluginsImpl,
+  PluginInfo,
   SkillInfo,
 } from './session/claudeEnvironment';
 import {
@@ -97,6 +99,10 @@ export class SessionManager {
 
   getSkills(workspaceRoot?: string): SkillInfo[] {
     return getSkillsImpl(workspaceRoot);
+  }
+
+  getPlugins(workspaceRoot?: string): PluginInfo[] {
+    return getPluginsImpl(workspaceRoot);
   }
 
   getInstalledClis(): CliInfo[] {
