@@ -21,6 +21,7 @@ import {
   CLAUDE_PROJECTS_DIR,
   CLAUDE_SETTINGS_PATH,
   encodeProjectPath,
+  slugInScope,
   getMcpServers as getMcpServersImpl,
   getSkills as getSkillsImpl,
   getPlugins as getPluginsImpl,
@@ -39,6 +40,10 @@ import {
   getRecentTokenEvents,
   TokenEvent,
 } from './session/tokenActivity';
+import {
+  LiveSession,
+  readLiveSessions,
+} from './session/liveSessions';
 
 // Re-export types so existing imports (panel.ts, extension.ts) keep working.
 export type { ActivityState, SessionState, UsageStats } from './session/types';
@@ -62,6 +67,9 @@ export class SessionManager {
   private syncId:     ReturnType<typeof setInterval> | null = null;
   private globalEffort = '';
   private readonly slugPrefixes: string[];
+  // undefined = this Claude Code writes no ~/.claude/sessions/, so show every recent log.
+  private live: Map<string, LiveSession> | undefined;
+  private liveKey = '';
 
   constructor(
     private readonly onUpdate: (sessions: Map<string, SessionState>) => void,
@@ -71,18 +79,29 @@ export class SessionManager {
     this.init();
   }
 
-  /**
-   * True when a project-log folder belongs to one of this window's workspace
-   * folders — an exact match or a subdirectory of one. A window with no
-   * folders open (empty window) shows everything.
-   */
   private slugMatches(slug: string): boolean {
-    if (this.slugPrefixes.length === 0) { return true; }
-    return this.slugPrefixes.some(p => slug === p || slug.startsWith(p + '-'));
+    return slugInScope(slug, this.slugPrefixes);
   }
 
   getSessions(): Map<string, SessionState> {
-    return this.sessions;
+    return this.visible();
+  }
+
+  /** Tracked sessions that have a running Claude Code process, with status from that process. */
+  private visible(): Map<string, SessionState> {
+    if (!this.live) { return this.sessions; }
+    const out = new Map<string, SessionState>();
+    for (const [id, s] of this.sessions) {
+      const proc = this.live.get(id);
+      if (!proc) { continue; }
+      if (proc.status === 'busy') {
+        if (s.activity === 'sleeping' || s.activity === 'idle') { s.activity = 'thinking'; }
+      } else if (proc.status === 'idle' || s.activity === 'sleeping') {
+        s.activity = 'idle';
+      }
+      out.set(id, s);
+    }
+    return out;
   }
 
   getRecentFiles(sessionId?: string): string[] {
@@ -114,7 +133,7 @@ export class SessionManager {
   }
 
   getRecentSessions(): { sessionId: string; title: string; lastSeen: number; activity: string }[] {
-    return Array.from(this.sessions.values())
+    return Array.from(this.visible().values())
       .filter(s => !isBackgroundSession(s))
       .sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0))
       .slice(0, 5)
@@ -132,7 +151,7 @@ export class SessionManager {
 
   private getMostRecentSessionId(): string | undefined {
     let best: SessionState | undefined;
-    for (const s of this.sessions.values()) {
+    for (const s of this.visible().values()) {
       if (!best || s.lastSeen > best.lastSeen) { best = s; }
     }
     return best?.sessionId;
@@ -187,12 +206,61 @@ export class SessionManager {
     this.readGlobalEffort();
     this.watchSettings();
 
+    this.refreshLive();
     this.scheduleUpdate();
 
     this.watchProjectsRoot();
 
     this.pruneId = setInterval(() => this.pruneInactive(), PRUNE_INTERVAL_MS);
-    this.syncId  = setInterval(() => this.syncDeletedFiles(), SYNC_INTERVAL_MS);
+    this.syncId  = setInterval(() => {
+      this.syncDeletedFiles();
+      this.refreshLive();
+    }, SYNC_INTERVAL_MS);
+  }
+
+  /**
+   * Re-read the running Claude Code processes. Loads the log of a live session
+   * that is not tracked yet (older than the seed window, or a resumed session).
+   */
+  private refreshLive(): void {
+    this.live = readLiveSessions();
+    if (!this.live) { return; }
+
+    for (const proc of this.live.values()) {
+      if (this.entries.has(proc.sessionId)) { continue; }
+      const found = this.findLog(proc);
+      if (found && this.slugMatches(found.slug)) {
+        this.loadFile(found.slug, found.filePath, Date.now());
+      }
+    }
+
+    const key = Array.from(this.live.values())
+      .map(p => `${p.sessionId}:${p.status}`)
+      .sort()
+      .join('|');
+    if (key !== this.liveKey) {
+      this.liveKey = key;
+      this.scheduleUpdate();
+    }
+  }
+
+  private findLog(proc: LiveSession): { slug: string; filePath: string } | undefined {
+    const file = `${proc.sessionId}.jsonl`;
+    let slugs: string[];
+    try {
+      slugs = fs.readdirSync(CLAUDE_PROJECTS_DIR);
+    } catch { return undefined; }
+
+    // Try the folder named after the process cwd first; any folder otherwise.
+    const want = encodeProjectPath(proc.cwd).toLowerCase();
+    slugs.sort((a, b) => Number(b.toLowerCase() === want) - Number(a.toLowerCase() === want));
+    for (const slug of slugs) {
+      const filePath = path.join(CLAUDE_PROJECTS_DIR, slug, file);
+      try {
+        if (fs.statSync(filePath).isFile()) { return { slug, filePath }; }
+      } catch { /* not in this folder */ }
+    }
+    return undefined;
   }
 
   private readGlobalEffort(): void {
@@ -235,70 +303,74 @@ export class SessionManager {
     for (const file of jsonlFiles) {
       const filePath = path.join(slugDir, file);
       try {
-        const stat = fs.statSync(filePath);
-        const age  = now - stat.mtimeMs;
-        if (age > SEED_WINDOW_MS) { continue; }
-
-        const size = stat.size;
-
-        const fd = fs.openSync(filePath, 'r');
-        let headRaw = '';
-        let tailRaw = '';
-        try {
-          const headLen = Math.min(size, HEAD_BYTES);
-          if (headLen > 0) {
-            const headBuf = Buffer.alloc(headLen);
-            fs.readSync(fd, headBuf, 0, headLen, 0);
-            headRaw = headBuf.toString('utf8');
-          }
-
-          // Tail starts no earlier than where the head ended, so small files
-          // are fully covered instead of losing everything past the head.
-          const tailStart = Math.max(headLen, size - TAIL_BYTES);
-          if (size > tailStart) {
-            const tailLen = size - tailStart;
-            const tailBuf = Buffer.alloc(tailLen);
-            fs.readSync(fd, tailBuf, 0, tailLen, tailStart);
-            tailRaw = tailBuf.toString('utf8');
-          }
-        } finally {
-          fs.closeSync(fd);
-        }
-
-        const sessionId = path.basename(file, '.jsonl');
-        const hueShift  = this.nextHue();
-        const state = defaultSession(sessionId, slug, hueShift);
-        if (this.globalEffort) { state.effort = this.globalEffort; }
-        const entry: SessionEntry = {
-          state,
-          fileOffset: size,
-          filePath,
-          idleTimer:  null,
-          sleepTimer: null,
-        };
-
-        this.entries.set(sessionId, entry);
-        this.sessions.set(sessionId, entry.state);
-
-        const rekey = this.makeRekeyCallback(entry);
-        parseLines(headRaw, entry, rekey);
-        if (tailRaw) {
-          parseLines(tailRaw, entry, rekey);
-        }
-
-        if (!entry.state.chatTitle) {
-          this.scanForTitle(filePath, entry);
-        }
-
-        const lastSeenAge = now - entry.state.lastSeen;
-        if (lastSeenAge > 2 * 60 * 1000) {
-          entry.state.activity = 'sleeping';
-        } else {
-          resetTimers(entry, () => this.onEntryTimerChange(entry));
-        }
-
-      } catch { /* ignore bad file */ }
+        if (now - fs.statSync(filePath).mtimeMs > SEED_WINDOW_MS) { continue; }
+      } catch { continue; }
+      this.loadFile(slug, filePath, now);
     }
+  }
+
+  /** Read the head and tail of one log and start tracking it. */
+  private loadFile(slug: string, filePath: string, now: number): void {
+    try {
+      const size = fs.statSync(filePath).size;
+
+      const fd = fs.openSync(filePath, 'r');
+      let headRaw = '';
+      let tailRaw = '';
+      try {
+        const headLen = Math.min(size, HEAD_BYTES);
+        if (headLen > 0) {
+          const headBuf = Buffer.alloc(headLen);
+          fs.readSync(fd, headBuf, 0, headLen, 0);
+          headRaw = headBuf.toString('utf8');
+        }
+
+        // Tail starts no earlier than where the head ended, so small files
+        // are fully covered instead of losing everything past the head.
+        const tailStart = Math.max(headLen, size - TAIL_BYTES);
+        if (size > tailStart) {
+          const tailLen = size - tailStart;
+          const tailBuf = Buffer.alloc(tailLen);
+          fs.readSync(fd, tailBuf, 0, tailLen, tailStart);
+          tailRaw = tailBuf.toString('utf8');
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+
+      const sessionId = path.basename(filePath, '.jsonl');
+      const hueShift  = this.nextHue();
+      const state = defaultSession(sessionId, slug, hueShift);
+      if (this.globalEffort) { state.effort = this.globalEffort; }
+      const entry: SessionEntry = {
+        state,
+        fileOffset: size,
+        filePath,
+        idleTimer:  null,
+        sleepTimer: null,
+      };
+
+      this.entries.set(sessionId, entry);
+      this.sessions.set(sessionId, entry.state);
+
+      const rekey = this.makeRekeyCallback(entry);
+      parseLines(headRaw, entry, rekey);
+      if (tailRaw) {
+        parseLines(tailRaw, entry, rekey);
+      }
+
+      if (!entry.state.chatTitle) {
+        this.scanForTitle(filePath, entry);
+      }
+
+      const lastSeenAge = now - entry.state.lastSeen;
+      if (lastSeenAge > 2 * 60 * 1000) {
+        entry.state.activity = 'sleeping';
+      } else {
+        resetTimers(entry, () => this.onEntryTimerChange(entry));
+      }
+
+    } catch { /* ignore bad file */ }
   }
 
   private scanForTitle(filePath: string, entry: SessionEntry): void {
@@ -460,7 +532,7 @@ export class SessionManager {
         }
       } catch { /* ignore */ }
 
-      if (entry.state.lastSeen < cutoff) {
+      if (entry.state.lastSeen < cutoff && !this.live?.has(id)) {
         clearEntryTimers(entry);
         this.entries.delete(id);
         this.sessions.delete(id);
@@ -492,7 +564,7 @@ export class SessionManager {
     this.debounceId = setTimeout(() => {
       this.debounceId = null;
       try {
-        this.onUpdate(this.sessions);
+        this.onUpdate(this.visible());
       } catch { /* caller errors must not crash us */ }
     }, DEBOUNCE_MS);
   }

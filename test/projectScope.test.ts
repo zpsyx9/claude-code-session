@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { encodeProjectPath } from '../src/session/claudeEnvironment';
+import { encodeProjectPath, slugInScope } from '../src/session/claudeEnvironment';
 import { getContextLimit } from '../src/session/types';
 
 describe('encodeProjectPath', () => {
@@ -15,6 +15,25 @@ describe('encodeProjectPath', () => {
 
   it('keeps alphanumerics intact', () => {
     expect(encodeProjectPath('/a/B2/c3')).toBe('-a-B2-c3');
+  });
+});
+
+describe('slugInScope', () => {
+  it('matches all folders when no prefixes are given', () => {
+    expect(slugInScope('anything', [])).toBe(true);
+  });
+
+  it('matches exact and subdirectory folders only', () => {
+    expect(slugInScope('-a-b', ['-a-b'], false)).toBe(true);
+    expect(slugInScope('-a-b-c', ['-a-b'], false)).toBe(true);
+    expect(slugInScope('-a-bc', ['-a-b'], false)).toBe(false);
+  });
+
+  it('ignores drive-letter case when asked (Windows)', () => {
+    const slug = 'C--Users-dev-Github-repo';
+    const prefix = encodeProjectPath('c:\\Users\\dev\\Github\\repo');
+    expect(slugInScope(slug, [prefix], true)).toBe(true);
+    expect(slugInScope(slug, [prefix], false)).toBe(false);
   });
 });
 

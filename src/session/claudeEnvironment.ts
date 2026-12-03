@@ -17,6 +17,21 @@ export function encodeProjectPath(p: string): string {
   return p.replace(/[^a-zA-Z0-9]/g, '-');
 }
 
+/**
+ * True when a project-log folder belongs to one of the workspace prefixes - an
+ * exact match or a subdirectory of one. No prefixes (empty window) matches all.
+ * Windows paths are case-insensitive: VS Code gives `c:\...` while Claude Code
+ * may have made the folder as `C--...`.
+ */
+export function slugInScope(slug: string, prefixes: string[], ignoreCase = process.platform === 'win32'): boolean {
+  if (prefixes.length === 0) { return true; }
+  const s = ignoreCase ? slug.toLowerCase() : slug;
+  return prefixes.some(raw => {
+    const p = ignoreCase ? raw.toLowerCase() : raw;
+    return s === p || s.startsWith(p + '-');
+  });
+}
+
 export type InstallScope = 'user' | 'repo';
 
 /** `synced` = Anthropic skills the Claude app syncs into ~/.claude/skills/synced/<bucket>/. */

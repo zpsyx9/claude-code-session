@@ -33,7 +33,9 @@ A VS Code extension ("Claude Code Session") that monitors Claude Code CLI sessio
 
 **Data flow:** `~/.claude/projects/**/*.jsonl` -> `SessionManager` -> `Panel` -> Webview
 
-**Per-window scoping:** Each VS Code window runs its own extension host. `SessionManager` receives the window's workspace folder paths and only watches the matching project-log folders under `~/.claude/projects/` (folder names are the project path with non-alphanumerics replaced by `-`; subdirectory sessions match by prefix). A window with no folder open shows all sessions. The manager is rebuilt on `onDidChangeWorkspaceFolders`.
+**Live sessions:** Claude Code writes one `~/.claude/sessions/<pid>.json` per running process (`sessionId`, `pid`, `cwd`, `status` busy/idle; undocumented). `session/liveSessions.ts` reads them every 3 s and checks each pid. The list shows only sessions with a live process, and their status overrides the log-timer activity (a live session is never `sleeping`). A live session older than the 1 hr seed window is loaded on demand. If the folder is missing (older Claude Code), the list falls back to every log touched in the last hour.
+
+**Per-window scoping:** Each VS Code window runs its own extension host. `SessionManager` receives the window's workspace folder paths and only watches the matching project-log folders under `~/.claude/projects/` (folder names are the project path with non-alphanumerics replaced by `-`; subdirectory sessions match by prefix; case-insensitive on Windows, because VS Code gives `c:\` and Claude Code may write `C--`). A window with no folder open shows all sessions. The manager is rebuilt on `onDidChangeWorkspaceFolders`.
 
 ### Source files (`src/`)
 
