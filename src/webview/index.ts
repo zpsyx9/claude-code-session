@@ -1173,9 +1173,13 @@ document.querySelectorAll('.skills-filter-btn').forEach(btn => {
 });
 */
 
+const ANTHROPIC_SKILL_PREFIX = 'anthropic-skills:';
+
 function renderSkills() {
   const visible = _allSkills.filter(s => s.source !== 'plugin');
-  renderSkillList('skills-list', visible, 'No skills installed');
+  const isAnthropic = s => s.name.startsWith(ANTHROPIC_SKILL_PREFIX);
+  renderSkillList('skills-list', visible.filter(s => !isAnthropic(s)), 'No skills installed');
+  renderSkillList('anthropic-skills-list', visible.filter(isAnthropic), 'No Anthropic skills synced');
   renderPluginList();
 }
 
@@ -1290,7 +1294,7 @@ function hideSkillTip() {
   skillTip.hidden = true;
 }
 
-['skills-list', 'plugins-list'].forEach(id => {
+['skills-list', 'anthropic-skills-list', 'plugins-list'].forEach(id => {
   const list = document.getElementById(id);
   if (!list) return;
 
@@ -1442,9 +1446,11 @@ function restoreLayoutState() {
     for (const id of state.sectionOrder) {
       if (sections[id]) root.appendChild(sections[id]);
     }
-    // Sections added after the order was saved (e.g. Plugins) go right after Skills.
-    const plugins = sections['plugins-section'], skills = sections['skills-section'];
-    if (plugins && skills && !state.sectionOrder.includes('plugins-section')) skills.after(plugins);
+    // Sections added after the order was saved go right after Skills (Anthropic Skills, then Plugins).
+    const skills = sections['skills-section'];
+    for (const id of ['plugins-section', 'anthropic-skills-section']) {
+      if (skills && sections[id] && !state.sectionOrder.includes(id)) skills.after(sections[id]);
+    }
   }
   if (state.sectionCollapsed) {
     for (const [id, val] of Object.entries(state.sectionCollapsed)) {

@@ -149,6 +149,9 @@ body::before {
 #skills-section          .section-header,
 #skills-section          .section-header .section-chevron,
 #skills-section          .section-header .section-icon    { color: #eab308; }  /* yellow */
+#anthropic-skills-section .section-header,
+#anthropic-skills-section .section-header .section-chevron,
+#anthropic-skills-section .section-header .section-icon  { color: #a855f7; }  /* purple, matches .skill-badge-synced */
 #plugins-section         .section-header,
 #plugins-section         .section-header .section-chevron,
 #plugins-section         .section-header .section-icon    { color: #84cc16; }  /* lime */
