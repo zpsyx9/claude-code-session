@@ -1116,7 +1116,7 @@ function updateAllAnimations(sessions) {
 }
 
 // ─── Skills & Plugins ───────────────────────────────────────────────────────
-// Every skill renders in the Skills section. The Plugins section has one row per installed plugin.
+// Plugin skills are left out of the Skills section; the Plugins row tooltip lists them.
 let _allSkills = [];
 let _allPlugins = [];
 
@@ -1174,7 +1174,7 @@ document.querySelectorAll('.skills-filter-btn').forEach(btn => {
 */
 
 function renderSkills() {
-  const visible = _allSkills.filter(s => !(s.source === 'plugin' && s.enabled === false && !s.overrideOff));
+  const visible = _allSkills.filter(s => s.source !== 'plugin');
   renderSkillList('skills-list', visible, 'No skills installed');
   renderPluginList();
 }
