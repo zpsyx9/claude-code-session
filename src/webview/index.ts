@@ -8,6 +8,8 @@ declare function acquireVsCodeApi(): {
   setState: (state: unknown) => void;
   getState: () => any;
 };
+import { getContextLimit } from '../session/types';
+
 const vscodeApi = acquireVsCodeApi();
 
 // ─── Activity labels ────────────────────────────────────────────────────────
@@ -128,19 +130,6 @@ function buildCard(s, focused) {
   const [modeShort, modeFull] = MODE_LABELS[s.permissionMode] || [s.permissionMode || '\u2014', s.permissionMode || '\u2014'];
   const label = ACTIVITY_LABELS[s.activity] || s.activity;
 
-  // Everything dropped from the card face lives in the hover tooltip.
-  card.title = [
-    s.currentFile && 'File: ' + s.currentFile,
-    'Source: ' + (ENTRYPOINT_LABELS[s.entrypoint] || s.entrypoint || '\u2014'),
-    'Turns: ' + (s.turnCount || '\u2014') + '  Tools: ' + (s.toolUseCount || '\u2014')
-      + '  Errors: ' + (s.toolErrorCount || 0),
-    'In: ' + fmtTokens(s.lastInputTokens) + ' / ' + fmtTokens(s.inputTokens),
-    'Out: ' + fmtTokens(s.lastOutputTokens) + ' / ' + fmtTokens(s.outputTokens),
-    s.lastInputTokens > 0 && 'Last req: ' + fmtTokens(s.lastCacheRead) + ' cache, '
-      + fmtTokens(s.lastCacheCreate) + ' wrote, '
-      + fmtTokens(s.lastInputTokens - s.lastCacheRead - s.lastCacheCreate) + ' new ('
-      + Math.round(100 * s.lastCacheRead / s.lastInputTokens) + '% hit)',
-  ].filter(Boolean).join('\n');
   const errors = s.toolErrorCount || 0;
   const errRate = s.toolUseCount ? Math.round(100 * errors / s.toolUseCount) : 0;
 
@@ -162,7 +151,7 @@ function buildCard(s, focused) {
       <span class="card-started">${fmtStarted(s.startedAt)}</span>
     </div>
     <button class="card-dismiss" title="Remove from list" aria-label="Remove session from list">\u00d7</button>
-    <div class="card-context" title="Context window used">
+    <div class="card-context">
       <div class="context-bar-track">
         <div class="context-bar-fill" data-level="${ctxLevel(pct)}" style="width:${pct}%"></div>
       </div>
@@ -176,6 +165,153 @@ function buildCard(s, focused) {
   });
 
   return card;
+}
+
+// ─── Session hover: context usage (like /context) ───────────────────────────
+// Category sizes are estimates from the logged request shape; Messages is the remainder of the
+// last request's real input total, so the rows always add up to the measured context.
+const AUTOCOMPACT_BUFFER_TOKENS = 33_000;
+const CTX_TIP_DELAY_MS = 400;
+
+function fmtCtxTokens(n) {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1).replace(/\.0$/, '') + 'm';
+  if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
+  return String(Math.max(0, Math.round(n)));
+}
+
+function fmtCtxPct(n, limit) {
+  const p = 100 * n / limit;
+  if (p > 0 && p < 0.1) return '<0.1%';
+  return p.toFixed(1) + '%';
+}
+
+// Everything dropped from the card face also lives in this panel, under the context table.
+function sessionStatLines(s) {
+  return [
+    s.currentFile && 'File: ' + s.currentFile,
+    'Source: ' + (ENTRYPOINT_LABELS[s.entrypoint] || s.entrypoint || '\u2014'),
+    'Turns: ' + (s.turnCount || '\u2014') + '  Tools: ' + (s.toolUseCount || '\u2014')
+      + '  Errors: ' + (s.toolErrorCount || 0),
+    'In: ' + fmtTokens(s.lastInputTokens) + ' / ' + fmtTokens(s.inputTokens),
+    'Out: ' + fmtTokens(s.lastOutputTokens) + ' / ' + fmtTokens(s.outputTokens),
+    s.lastInputTokens > 0 && 'Last req: ' + fmtTokens(s.lastCacheRead) + ' cache, '
+      + fmtTokens(s.lastCacheCreate) + ' wrote, '
+      + fmtTokens(s.lastInputTokens - s.lastCacheRead - s.lastCacheCreate) + ' new ('
+      + Math.round(100 * s.lastCacheRead / s.lastInputTokens) + '% hit)',
+  ].filter(Boolean);
+}
+
+function contextRows(s, limit) {
+  const used = s.lastInputTokens || 0;
+  const c = s.context;
+  const rows = [];
+  if (c) {
+    rows.push(
+      { key: 'system',   label: 'System prompt',           tokens: c.systemPrompt },
+      { key: 'tools',    label: 'System tools',            tokens: c.systemTools },
+      { key: 'mcp',      label: 'MCP tools',               tokens: c.mcpTools },
+      { key: 'mcpinstr', label: 'MCP server instructions', tokens: c.mcpInstructions },
+      { key: 'memory',   label: 'Memory files',            tokens: c.memoryFiles },
+      { key: 'skills',   label: 'Skills',                  tokens: c.skills },
+    );
+    const fixed = rows.reduce((n, r) => n + r.tokens, 0);
+    // Before the first response there is no measured total to subtract from.
+    if (used > 0) rows.push({ key: 'messages', label: 'Messages', tokens: Math.max(0, used - fixed) });
+  } else if (used > 0) {
+    rows.push({ key: 'messages', label: 'Used', tokens: used });
+  }
+  const shown = rows.filter(r => r.tokens > 0);
+  const total = used > 0 ? used : shown.reduce((n, r) => n + r.tokens, 0);
+  const buffer = Math.min(AUTOCOMPACT_BUFFER_TOKENS, Math.max(0, limit - total));
+  shown.push({ key: 'buffer', label: 'Autocompact buffer', tokens: buffer });
+  shown.push({ key: 'free', label: 'Free space', tokens: Math.max(0, limit - total - buffer) });
+  return { rows: shown, total };
+}
+
+function buildContextTip(s) {
+  const limit = getContextLimit(s.model);
+  const { rows, total } = contextRows(s, limit);
+  const bar = rows.filter(r => r.key !== 'free')
+    .map(r => `<span class="ctx-seg" data-cat="${r.key}" style="width:${(100 * r.tokens / limit).toFixed(2)}%"></span>`)
+    .join('');
+  const table = rows.map(r => `
+      <span class="ctx-cat"><span class="ctx-swatch" data-cat="${r.key}"></span>${r.label}</span>
+      <span class="ctx-num">${fmtCtxTokens(r.tokens)}</span>
+      <span class="ctx-num">${fmtCtxPct(r.tokens, limit)}</span>`).join('');
+  const memory = (s.context?.memory || []).map(m => `
+      <span class="ctx-path" title="${escAttr(m.path)}">${esc(m.path)}</span>
+      <span class="ctx-num">${fmtCtxTokens(m.tokens)}</span>`).join('');
+  return `
+    <div class="ctx-title">Context usage</div>
+    <div class="ctx-model">${esc(s.model || '\u2014')}</div>
+    <div class="ctx-total">${fmtCtxTokens(total)} / ${fmtCtxTokens(limit)} tokens (${Math.round(100 * total / limit)}%)</div>
+    <div class="ctx-bar">${bar}</div>
+    <div class="ctx-grid ctx-grid-3">
+      <span class="ctx-head">Category</span><span class="ctx-head ctx-num">Tokens</span><span class="ctx-head ctx-num">%</span>${table}
+    </div>
+    ${memory ? `<div class="ctx-grid ctx-grid-2"><span class="ctx-head">Memory files</span><span></span>${memory}</div>` : ''}
+    ${s.context ? '' : '<div class="ctx-note">No request shape in this log - categories not available.</div>'}
+    <div class="ctx-stats">${sessionStatLines(s).map(esc).join('\n')}</div>
+  `;
+}
+
+const ctxTip = document.createElement('div');
+ctxTip.className = 'ctx-tooltip';
+ctxTip.hidden = true;
+document.body.appendChild(ctxTip);
+let _ctxTipTimer = null;
+let _ctxTipSessionId = null;
+
+function hideCtxTip() {
+  clearTimeout(_ctxTipTimer);
+  _ctxTipSessionId = null;
+  ctxTip.hidden = true;
+}
+
+function placeCtxTip(card) {
+  const r = card.getBoundingClientRect();
+  const tipH = ctxTip.offsetHeight;
+  const below = r.bottom + 4;
+  ctxTip.style.left = '4px';
+  ctxTip.style.top = (below + tipH > window.innerHeight ? Math.max(4, r.top - tipH - 4) : below) + 'px';
+}
+
+function cardFor(sessionId) {
+  return document.querySelector(`.session-card[data-session-id="${CSS.escape(sessionId)}"]`);
+}
+
+// Looks the card up by id: the one hovered may have been replaced by a re-render since.
+function showCtxTip(sessionId) {
+  const s = _lastSessions.find(x => x.sessionId === sessionId);
+  const card = cardFor(sessionId);
+  if (!s || !card) return hideCtxTip();
+  _ctxTipSessionId = s.sessionId;
+  ctxTip.innerHTML = buildContextTip(s);
+  ctxTip.hidden = false;
+  placeCtxTip(card);
+}
+
+// Cards are rebuilt on every update; keep an open panel live on the new card.
+function refreshCtxTip() {
+  if (_ctxTipSessionId) showCtxTip(_ctxTipSessionId);
+}
+
+{
+  const list = document.getElementById('session-list');
+  list?.addEventListener('mouseover', ev => {
+    const card = ev.target.closest('.session-card');
+    if (!card || card.contains(ev.relatedTarget)) return;
+    if (card.dataset.sessionId === _ctxTipSessionId) return;
+    hideCtxTip();
+    const id = card.dataset.sessionId;
+    _ctxTipTimer = setTimeout(() => showCtxTip(id), CTX_TIP_DELAY_MS);
+  });
+  list?.addEventListener('mouseout', ev => {
+    const card = ev.target.closest('.session-card');
+    const to = ev.relatedTarget && ev.relatedTarget.closest ? ev.relatedTarget.closest('.session-card') : null;
+    if (card && to !== card) hideCtxTip();
+  });
+  window.addEventListener('scroll', hideCtxTip, true);
 }
 
 // ─── Render sessions ────────────────────────────────────────────────────────
@@ -222,6 +358,7 @@ function renderSessions(sessions) {
 
   // Re-apply cached usage data to the newly built card
   if (_lastUsage) updateUsageMeters(_lastUsage);
+  refreshCtxTip();
 
   // Update per-card animations
   updateAllAnimations(sorted);

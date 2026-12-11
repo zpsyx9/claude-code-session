@@ -15,6 +15,11 @@ import {
   getRecentFilesFromLog,
 } from './session/jsonlParser';
 import {
+  applyRequestRecordLines,
+  emptyContextParts,
+  findRequestRecordLines,
+} from './session/contextBreakdown';
+import {
   computeUsageFromLogs as computeUsageFromLogsImpl,
 } from './session/usageCompute';
 import {
@@ -359,8 +364,8 @@ export class SessionManager {
         parseLines(tailRaw, entry, rekey);
       }
 
-      if (!entry.state.chatTitle) {
-        this.scanForTitle(filePath, entry);
+      if (!entry.state.chatTitle || size > HEAD_BYTES + TAIL_BYTES) {
+        this.scanWholeLog(filePath, entry);
       }
 
       const lastSeenAge = now - entry.state.lastSeen;
@@ -373,12 +378,19 @@ export class SessionManager {
     } catch { /* ignore bad file */ }
   }
 
-  private scanForTitle(filePath: string, entry: SessionEntry): void {
+  /** Pick up what the head/tail read can miss: the title and the request-shape records for the context breakdown. */
+  private scanWholeLog(filePath: string, entry: SessionEntry): void {
     try {
       const content = fs.readFileSync(filePath, 'utf8');
-      const title = extractLastField(content, '"custom-title"', 'customTitle')
-                 ?? extractLastField(content, '"ai-title"', 'aiTitle');
-      if (title) { entry.state.chatTitle = title; }
+      if (!entry.state.chatTitle) {
+        const title = extractLastField(content, '"custom-title"', 'customTitle')
+                   ?? extractLastField(content, '"ai-title"', 'aiTitle');
+        if (title) { entry.state.chatTitle = title; }
+      }
+      const parts = entry.state.context ?? emptyContextParts();
+      if (applyRequestRecordLines(parts, findRequestRecordLines(content))) {
+        entry.state.context = parts;
+      }
     } catch { /* file read error */ }
   }
 

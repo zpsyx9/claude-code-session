@@ -36,6 +36,24 @@ export interface SessionState {
   lastSeen:       number;
   startedAt:      number;
   hueShift:       number;
+  /** Estimated fixed-context sizes (tokens) from the logged request shape; null if the log has none. */
+  context:        ContextParts | null;
+}
+
+export interface MemoryFileSize {
+  path:   string;
+  tokens: number;
+}
+
+export interface ContextParts {
+  systemPrompt:    number;
+  environment:     number;
+  systemTools:     number;
+  mcpTools:        number;
+  mcpInstructions: number;
+  skills:          number;
+  memoryFiles:     number;
+  memory:          MemoryFileSize[];
 }
 
 export interface UsageStats {

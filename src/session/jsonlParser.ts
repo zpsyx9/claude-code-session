@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as fs   from 'fs';
 import { SessionEntry, SessionState, getContextLimit } from './types';
+import { applyRequestBlob, applyRequestShape, emptyContextParts } from './contextBreakdown';
 
 export function toProjectName(slug: string): string {
   const parts = slug.replace(/^-/, '').split('-');
@@ -58,6 +59,7 @@ export function defaultSession(
     lastSeen:     Date.now(),
     startedAt:    Date.now(),
     hueShift,
+    context:      null,
   };
 }
 
@@ -145,6 +147,18 @@ function applyEntry(
   }
 
   const type = obj['type'] as string | undefined;
+
+  if (type === 'api-request-shape' || type === 'api-request-blob') {
+    const parts = s.context ?? emptyContextParts();
+    const applied = type === 'api-request-shape'
+      ? applyRequestShape(parts, obj['shape'])
+      : applyRequestBlob(parts, obj['message']);
+    if (applied) {
+      s.context = parts;
+      changed = true;
+    }
+    return changed;
+  }
 
   if (type === 'ai-title') {
     const title = obj['aiTitle'] as string | undefined;
